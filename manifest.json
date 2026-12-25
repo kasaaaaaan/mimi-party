@@ -1,0 +1,10 @@
+{
+  "name": "ミミのパーティー",
+  "short_name": "ミミ",
+  "start_url": "./",
+  "display": "standalone",
+  "orientation": "landscape",
+  "background_color": "#8FD6E8",
+  "theme_color": "#8FD6E8",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

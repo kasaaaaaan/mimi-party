@@ -1,0 +1,607 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="theme-color" content="#8FD6E8">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg">
+<title>ミミのパーティー</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; }
+  body { background: #8FD6E8; transition: background .8s; user-select: none; -webkit-user-select: none; }
+  #stage { position: fixed; inset: 0; width: 100%; height: 100%; overflow: visible; touch-action: none; display: block; }
+  text { font-family: "M PLUS Rounded 1c", "Hiragino Maru Gothic ProN", "BIZ UDPGothic", "Noto Sans JP", sans-serif; font-weight: 800; fill: #3A2440; pointer-events: none; }
+  .tap { cursor: pointer; }
+  /* 内側だけ動かす（位置は外側の transform で決めるため） */
+  .in { transform-box: fill-box; transform-origin: 50% 100%; }
+  .hint > .in, .wig > .in { animation: wig .5s ease-in-out 4; }
+  .hop > .in { animation: hop .45s ease-out 2; }
+  .no > .in { animation: no .35s linear 1; }
+  .call > .in { animation: call 1.4s ease-in-out infinite; }
+  .dance > .in { animation: hop .7s ease-in-out infinite; }
+  @keyframes wig { 25% { transform: rotate(-7deg) scale(1.08); } 75% { transform: rotate(7deg) scale(1.08); } }
+  @keyframes hop { 40% { transform: translateY(-26px) scaleY(1.05); } 100% { transform: none; } }
+  @keyframes no { 25% { transform: translateX(-10px); } 75% { transform: translateX(10px); } }
+  @keyframes call { 50% { transform: scale(1.1); } }
+  .hand { pointer-events: none; opacity: .85; }
+  .fall { animation: fall 2.8s ease-in forwards; }
+  @keyframes fall { to { transform: translate(var(--dx), 700px) rotate(600deg); } }
+  @media (prefers-reduced-motion: reduce) { .call > .in, .dance > .in { animation: none; } }
+
+  #adult { position: fixed; inset: 0; background: #fff; color: #3A2440; overflow: auto; padding: 18px 24px 40px; display: none; font: 17px/1.7 "BIZ UDPGothic", "Noto Sans JP", sans-serif; }
+  #adult.open { display: block; }
+  #adult h2 { font-size: 21px; margin: 0 0 6px; }
+  #adult .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 0; border-bottom: 1px solid #e4dfe8; }
+  #adult .row > b { width: 9em; }
+  #adult button { font: inherit; min-height: 44px; padding: 6px 16px; border-radius: 10px; border: 2px solid #b9aec4; background: #fff; color: inherit; }
+  #adult button.on { background: #1F7A5C; border-color: #1F7A5C; color: #fff; }
+  #adult input { font: inherit; flex: 1; min-width: 200px; padding: 8px; border: 2px solid #b9aec4; border-radius: 10px; }
+  #adult p { margin: 8px 0; max-width: 44em; }
+</style>
+</head>
+<body>
+<svg id="stage" viewBox="0 0 960 600" preserveAspectRatio="xMidYMid meet" role="application" aria-label="ミミのパーティー">
+  <g id="bg"></g><g id="main"></g><g id="top"></g><g id="ui"></g>
+</svg>
+
+<section id="adult" aria-label="おとなモード">
+  <h2>おとなモード</h2>
+  <div id="levels"></div>
+  <div class="row"><b>こえ</b><button data-a="voice"></button></div>
+  <div class="row"><b>おもちゃのレジ</b><button data-a="memo">おつかいメモだけ出す</button></div>
+  <div class="row"><b>すすみぐあい</b><button data-a="reset">はじめから あそぶ</button></div>
+  <p>Amazon Kidsは閉じると設定が消えます。設定を残すときは、下のURLをウェブサイトとして登録してください。</p>
+  <div class="row"><input id="url" readonly aria-label="登録するURL"><button data-a="copy">コピー</button></div>
+  <div class="row"><button data-a="close" class="on">もどる</button></div>
+</section>
+
+<script>
+'use strict';
+// ===== 中身（画面に依存しない部分） =====
+const LV_NAMES = ['やさしい', 'ふつう', 'ちょっとむずかしい'];
+const PLACES = ['find', 'shop', 'build'];
+const PLACE_NAMES = { find: 'どこかな？', shop: 'おつかい', build: 'かたちパズル' };
+const ORDER_COUNTS = [ [[2], [3], [1, 2]], [[2, 1], [2, 2], [3, 2]], [[2, 1, 1], [2, 2, 1], [3, 2, 1]] ];
+const KAZU = ['', 'ひとつ', 'ふたつ', 'みっつ'], COUNT = ['', 'いち', 'に', 'さん', 'し', 'ご', 'ろく'];
+const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.random() * (i + 1) | 0; [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const makeOrder = (lv, round, goods) => { const g = shuffle(goods); return ORDER_COUNTS[lv][round].map((n, i) => ({ id: g[i], n })); };
+const parseLv = s => /^[1-3]{3}$/.test(s || '') ? { find: s[0] - 1, shop: s[1] - 1, build: s[2] - 1 } : null;
+const lvStr = lv => PLACES.map(p => lv[p] + 1).join('');
+// 回した向きが、かたちとして合っているか（四角は半回転しても同じ、まるはいつでも同じ）
+const rotOk = (type, rot, want = 0) => type === 'circle' || (((rot - want) % (type === 'rect' ? 180 : 360)) + 360) % (type === 'rect' ? 180 : 360) === 0;
+
+// ===== 設定と進みぐあい =====
+const KEY = 'mimi-party', q = new URLSearchParams(location.search);
+let saved = {}; try { saved = JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) {}
+const today = new Date().toDateString();
+const set = { lv: parseLv(q.get('lv')) || parseLv(saved.lv) || { find: 0, shop: 0, build: 0 }, voice: q.has('voice') ? q.get('voice') !== '0' : saved.voice !== false };
+const fresh = () => ({ day: today, find: false, shop: false, build: false, foods: [] });
+let S = saved.S && saved.S.day === today ? saved.S : fresh();
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify({ lv: lvStr(set.lv), voice: set.voice, S })); } catch (e) {} };
+
+// ===== 音と声 =====
+let ac;
+function tone(freqs, step = .12, type = 'triangle', vol = .16) {
+  try {
+    ac = ac || new (window.AudioContext || window.webkitAudioContext)();
+    if (ac.state === 'suspended') ac.resume();
+    freqs.forEach((f, i) => {
+      if (!f) return;
+      const o = ac.createOscillator(), g = ac.createGain(), t = ac.currentTime + i * step;
+      o.type = type; o.frequency.value = f;
+      g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(.001, t + step * 2.2);
+      o.connect(g).connect(ac.destination); o.start(t); o.stop(t + step * 2.3);
+    });
+  } catch (e) {}
+}
+const snd = {
+  pop: () => tone([520, 780], .07), found: () => tone([523, 659, 784], .1), soft: () => tone([330, 294], .1, 'sine', .1),
+  pi: () => tone([1760], .09, 'square', .05), chin: () => tone([1047, 1319, 1568, 2093], .09), snap: () => tone([392, 587], .07),
+  win: () => tone([523, 523, 659, 784, 0, 659, 784, 1047], .14), rustle: () => tone([180, 220, 170], .05, 'sawtooth', .04)
+};
+function speak(t) {
+  if (!set.voice || !('speechSynthesis' in window)) return;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(t.replace(/\n/g, ' ')); u.lang = 'ja-JP'; u.rate = .95; u.pitch = 1.25;
+  speechSynthesis.speak(u);
+}
+
+// ===== 絵の道具 =====
+const $ = id => document.getElementById(id);
+const stage = $('stage'), L = { bg: $('bg'), main: $('main'), top: $('top'), ui: $('ui') };
+function pos(el, x, y, s = 1, r = 0) { el.p = { x, y, s, r }; el.style.transform = `translate(${x}px,${y}px) rotate(${r}deg) scale(${s})`; return el; }
+// 外側の g = 位置、内側の g.in = ゆれる・はねる
+function put(parent, html, x, y, s = 1, cls = '') {
+  const el = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+  el.setAttribute('class', cls); el.innerHTML = `<g class="in">${html}</g>`;
+  parent.appendChild(el); return pos(el, x, y, s);
+}
+let sid = 0; // 場面の番号。場面が変わったら、前の場面の続きは動かない
+const wait = ms => new Promise(r => { const id = sid; setTimeout(() => { if (id === sid) r(); }, ms); });
+async function fly(el, x, y, s, r = 0, ms = 450) {
+  el.style.transition = `transform ${ms}ms cubic-bezier(.3,.9,.4,1)`; el.getBoundingClientRect();
+  pos(el, x, y, s, r); await wait(ms); el.style.transition = '';
+}
+function act(el, cls) { if (!el) return; el.classList.remove(cls); el.getBoundingClientRect(); el.classList.add(cls); }
+function onTap(el, f) { el.classList.add('tap'); el.addEventListener('pointerdown', e => { e.preventDefault(); f(e); }); return el; }
+function point(e) { const p = stage.createSVGPoint(); p.x = e.clientX; p.y = e.clientY; return p.matrixTransform(stage.getScreenCTM().inverse()); }
+const W = (y, h, c) => `<rect x="-600" y="${y}" width="2160" height="${h}" fill="${c}"/>`;
+const C = (x, y, r, f) => `<circle cx="${x}" cy="${y}" r="${r}" fill="${f}"/>`;
+const O = (x, y, rx, ry, f, ex = '') => `<ellipse cx="${x}" cy="${y}" rx="${rx}" ry="${ry}" fill="${f}" ${ex}/>`;
+const P = (d, f, ex = '') => `<path d="${d}" fill="${f}" ${ex}/>`;
+const R = (x, y, w, h, f, rx = 0) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${rx}" fill="${f}"/>`;
+const ST = (d, c, w) => `<path d="${d}" fill="none" stroke="${c}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"/>`;
+const T = (x, y, size, s, ex = '') => `<text x="${x}" y="${y}" font-size="${size}" text-anchor="middle" ${ex}>${s}</text>`;
+const two = f => f(-1) + f(1);
+
+// ===== どうぶつ（足もとが原点） =====
+const INK = '#3A2440';
+const SP = {
+  usagi:   { n: 'ミミ', fur: '#F3E9F7', sub: '#F59BB0', ear: 'long', cloth: '#EF5B3C', pat: 'overall' },
+  neko:    { n: 'ねこさん', fur: '#8B90AC', sub: '#F2C3CC', ear: 'tri', cloth: '#7A4FA3', pat: 'apron' },
+  kuma:    { n: 'くまさん', fur: '#A5673F', sub: '#E9C08F', ear: 'round', cloth: '#FFFFFF', pat: 'chef', muz: 1 },
+  risu:    { n: 'りすさん', fur: '#D9853B', sub: '#FBE3BF', ear: 'tri', cloth: '#1F7A5C', pat: 'apron', muz: 1, tail: 1 },
+  buta:    { n: 'ぶたさん', fur: '#F7A9B4', sub: '#E77F92', ear: 'flop', cloth: '#37A6C9', pat: 'apron', snout: 1 },
+  kitsune: { n: 'きつねさん', fur: '#F08A35', sub: '#FFF3DF', ear: 'tri', cloth: '#2B6CB8', pat: 'stripe', cheek: 1 },
+  tanuki:  { n: 'たぬきさん', fur: '#8D6B4F', sub: '#E6CBA5', ear: 'round', cloth: '#FFC93C', pat: 'dot', mask: '#4E382B', muz: 1 },
+  hiyoko:  { n: 'ひよこさん', fur: '#FFD84A', sub: '#FFB300', ear: 'tuft', cloth: '#EF5B3C', pat: 'dot', beak: 1 },
+  kaeru:   { n: 'かえるさん', fur: '#6CBF4B', sub: '#CDEB9F', ear: 'eyes', cloth: '#F59BB0', pat: 'stripe', wide: 1 },
+  nezumi:  { n: 'ねずみさん', fur: '#A9B7C9', sub: '#F2C3CC', ear: 'big', cloth: '#7A4FA3', pat: 'dot' },
+  panda:   { n: 'パンダさん', fur: '#FFFFFF', sub: '#3A2440', ear: 'round', earc: '#3A2440', cloth: '#1F9E8A', pat: 'stripe', mask: '#3A2440' },
+  koala:   { n: 'コアラさん', fur: '#9AA5B1', sub: '#E3E8EE', ear: 'side', cloth: '#FFC93C', pat: 'overall', nose: 1 },
+  hitsuji: { n: 'ひつじさん', fur: '#F6D9BE', sub: '#FFFFFF', ear: 'wool', cloth: '#37A6C9', pat: 'dot' },
+  penguin: { n: 'ペンギンさん', fur: '#30456F', sub: '#FFFFFF', ear: 'none', cloth: '#EF5B3C', pat: 'stripe', face: 1, beak: 1 },
+  lion:    { n: 'ライオンさん', fur: '#F6BE58', sub: '#C76A28', ear: 'mane', cloth: '#1F7A5C', pat: 'stripe', muz: 1 }
+};
+const FRIENDS = [['kitsune', 'nezumi', 'panda'], ['kaeru', 'penguin', 'hiyoko'], ['tanuki', 'koala', 'hitsuji', 'lion']];
+
+function ears(a) {
+  const f = a.earc || a.fur;
+  switch (a.ear) {
+    case 'long': return `<g transform="rotate(-9)">${O(-17, -68, 13, 40, f)}${O(-17, -66, 6, 28, a.sub)}</g><g transform="rotate(12)">${O(17, -66, 13, 38, f)}${O(17, -64, 6, 26, a.sub)}</g>`;
+    case 'tri': return two(k => P(`M${k * 44},-14 L${k * 38},-66 L${k * 6},-38Z`, f, `stroke="${f}" stroke-width="6" stroke-linejoin="round"`) + P(`M${k * 36},-26 L${k * 34},-54 L${k * 16},-38Z`, a.sub));
+    case 'flop': return two(k => P(`M${k * 40},-20 L${k * 46},-56 L${k * 12},-40Z`, a.sub, `stroke="${a.sub}" stroke-width="6" stroke-linejoin="round"`));
+    case 'round': return two(k => C(k * 33, -34, 18, f) + (a.earc ? '' : C(k * 33, -34, 9, a.sub)));
+    case 'big': return two(k => C(k * 38, -36, 29, f) + C(k * 38, -36, 19, a.sub));
+    case 'side': return two(k => C(k * 50, -14, 28, f) + C(k * 50, -14, 17, a.sub));
+    case 'tuft': return ST('M0,-40 Q-10,-58 -16,-60 M0,-40 V-66 M0,-40 Q10,-58 16,-60', a.sub, 7);
+    case 'eyes': return two(k => C(k * 24, -36, 18, f));
+    case 'wool': return two(k => O(k * 50, 0, 16, 9, a.fur, `transform="rotate(${k * 25} ${k * 50} 0)"`)) + [[-34, -22], [-20, -42], [4, -48], [26, -38], [38, -18]].map(p => C(p[0], p[1], 20, a.sub)).join('');
+    case 'mane': return Array.from({ length: 12 }, (_, i) => C(Math.cos(i * .5236) * 46, Math.sin(i * .5236) * 44, 20, a.sub)).join('');
+  }
+  return '';
+}
+function head(k, mood = 'smile') {
+  const a = SP[k], ey = a.ear === 'eyes' ? -38 : -4, ex = a.ear === 'eyes' ? 24 : 18;
+  let h = ears(a) + O(0, 0, 48, 43, a.fur);
+  if (a.ear === 'wool') h += [[-18, -36], [2, -40], [20, -35]].map(p => C(p[0], p[1], 13, a.sub)).join('');
+  if (a.face) h += two(m => O(m * 16, 4, 20, 26, a.sub)) + O(0, 16, 30, 20, a.sub);
+  if (a.cheek) h += two(m => P(`M${m * 47},4 Q${m * 24},4 0,22 V43 H${m * 4} Q${m * 40},40 ${m * 47},4Z`, a.sub));
+  if (a.mask) h += two(m => O(m * 19, -2, 14, 16, a.mask, `transform="rotate(${m * 24} ${m * 19} -2)"`));
+  if (a.muz) h += O(0, 18, 21, 16, a.ear === 'mane' ? '#FFF3DF' : a.sub);
+  const eye = a.mask ? '#fff' : INK;
+  h += two(m => mood === 'sleep' ? ST(`M${m * ex - 7},${ey} q7,7 14,0`, eye, 4)
+    : mood === 'happy' ? ST(`M${m * ex - 7},${ey + 3} q7,-10 14,0`, eye, 4.5)
+    : C(m * ex, ey, a.ear === 'eyes' ? 9 : 6, eye) + C(m * ex + 2, ey - 2, 2, a.mask ? INK : '#fff'));
+  h += two(m => O(m * 33, 13, 8, 5, '#F2788F', 'opacity=".55"'));
+  if (a.beak) h += P('M-11,8 Q0,0 11,8 L0,22Z', '#F59A23', 'stroke="#F59A23" stroke-width="3" stroke-linejoin="round"');
+  else if (a.snout) h += O(0, 12, 17, 12, a.sub) + two(m => O(m * 6, 12, 3, 5, '#9C3E55')) + ST('M-7,30 q7,6 14,0', INK, 3.5);
+  else if (a.wide) h += ST('M-24,12 Q0,34 24,12', INK, 4);
+  else h += (a.nose ? O(0, 8, 9, 13, INK) : O(0, 9, 6, 4.5, INK)) + (mood === 'happy' ? P('M-10,19 Q0,38 10,19Z', '#C2334D') : ST('M-9,20 Q-4,26 0,20 Q4,26 9,20', INK, 3.5));
+  return h;
+}
+function animal(k, mood) {
+  const a = SP[k], c = a.cloth, id = 'M-25,-88 Q-40,-40 -37,-10 H37 Q40,-40 25,-88Z';
+  const pat = { stripe: [-66, -44, -22].map((y, i) => R(-31 - i * 3, y, 62 + i * 6, 8, '#fff', 3)).join(''),
+    dot: [[-14, -62], [14, -58], [-20, -34], [2, -38], [22, -28]].map(p => C(p[0], p[1], 5, '#fff')).join(''),
+    apron: P('M-18,-74 H18 L26,-12 H-26Z', '#fff') + R(-10, -42, 20, 14, c, 3),
+    chef: P('M-16,-78 H16 L24,-12 H-24Z', '#EF5B3C') + C(0, -56, 4, '#fff') + C(0, -40, 4, '#fff'),
+    overall: P('M-37,-10 Q-39,-34 -34,-50 H34 Q39,-34 37,-10Z', '#2B6CB8') + R(-17, -66, 34, 20, '#2B6CB8', 4) + C(-12, -60, 3.5, '#FFC93C') + C(12, -60, 3.5, '#FFC93C') }[a.pat];
+  return (a.tail ? P('M26,-14 Q92,-20 72,-84 Q62,-112 42,-92 Q62,-70 28,-40Z', '#B8672A') : '')
+    + two(m => O(m * 17, -6, 16, 9, a.beak ? '#F59A23' : a.fur)) + P(id, c) + pat
+    + two(m => ST(`M${m * 28},-74 Q${m * 46},-58 ${m * 42},-40`, a.pat === 'chef' ? '#E4DCEB' : c, 15) + C(m * 42, -36, 9, a.fur))
+    + `<g transform="translate(0,-116)">${head(k, mood)}</g>`;
+}
+
+// ===== しなもの（まんなかが原点、だいたい64の大きさ） =====
+const GOODS = {
+  ringo:   ['りんご', P('M0,-16 C-14,-30 -34,-18 -30,6 C-27,24 -12,34 0,27 C12,34 27,24 30,6 C34,-18 14,-30 0,-16Z', '#E33E3E') + ST('M0,-16 Q0,-26 6,-32', '#6B4226', 5) + O(15, -29, 11, 5, '#5BAF45', 'transform="rotate(-20 15 -29)"')],
+  banana:  ['バナナ', P('M-28,-20 Q-26,26 26,22 Q34,18 28,10 Q-6,12 -16,-24 Q-22,-32 -28,-20Z', '#FFD02E') + ST('M-22,-26 l-3,-6', '#6B4226', 6)],
+  ninjin:  ['にんじん', ST('M4,-18 L-2,-34 M8,-16 L12,-36 M10,-14 L26,-30', '#4FA641', 7) + P('M-6,-20 Q14,-24 20,-8 Q12,14 -24,32 Q-28,30 -26,26 Q-20,-10 -6,-20Z', '#F5822A') + ST('M-6,-2 l12,4 M-14,14 l9,3', '#C95F13', 3)],
+  ichigo:  ['いちご', P('M0,34 C-30,14 -32,-16 -14,-18 H14 C32,-16 30,14 0,34Z', '#F0364F') + P('M-22,-20 L0,-10 L22,-20 L12,-28 L0,-34 L-12,-28Z', '#4FA641') + [[-10, 0], [8, 0], [0, 14]].map(p => O(p[0], p[1], 2, 3.5, '#FFE27A')).join('')],
+  shokupan:['しょくぱん', P('M-28,30 V-4 Q-40,-28 -14,-28 H14 Q40,-28 28,-4 V30Z', '#C07A35') + P('M-21,23 V-6 Q-30,-21 -12,-21 H12 Q30,-21 21,-6 V23Z', '#FCE9C2')],
+  melon:   ['メロンパン', P('M-34,18 Q-34,-28 0,-28 Q34,-28 34,18 Q34,26 26,26 H-26 Q-34,26 -34,18Z', '#F3C552') + ST('M-24,-10 L20,24 M-6,-26 L32,6 M24,-10 L-20,24 M6,-26 L-32,6', '#D69B2B', 4)],
+  sando:   ['サンドイッチ', P('M-34,22 L30,-26 V22Z', '#FCE9C2') + ST('M-34,22 L30,-26', '#C07A35', 6) + R(-34, 22, 64, 5, '#5BAF45', 2) + R(-34, 27, 64, 5, '#F0364F', 2) + R(-34, 32, 64, 5, '#FCE9C2', 2)],
+  roll:    ['うずまきパン', C(0, 0, 31, '#D58A3F') + ST('M4,2 Q-2,-8 -10,0 Q-14,14 4,16 Q22,12 18,-6 Q10,-24 -10,-20', '#8B4F1D', 5)],
+  donut:   ['ドーナツ', C(0, 0, 32, '#D99A52') + P('M0,-28 A28,28 0 1 0 .1,-28Z M0,-11 A11,11 0 1 1 -.1,-11Z', '#F57FA0', 'fill-rule="evenodd"') + C(0, 0, 10, '#A8672E') + ST('M-18,-8 l5,5 M14,-16 l-3,6 M18,8 l-7,1 M-8,18 l5,-3', '#fff', 4)],
+  cookie:  ['クッキー', C(0, 0, 31, '#D9A05B') + [[-12, -10], [10, -14], [14, 8], [-6, 12], [-20, 6]].map(p => C(p[0], p[1], 5, '#5E3518')).join('')],
+  ame:     ['あめ', P('M-20,0 L-38,-15 V15Z M20,0 L38,-15 V15Z', '#37A6C9') + C(0, 0, 22, '#37C1E0') + ST('M-10,-17 Q4,0 -10,17 M6,-20 Q20,0 6,20', '#fff', 6)],
+  purin:   ['プリン', P('M-22,-20 H22 L32,24 H-32Z', '#FFDB6E') + P('M-22,-20 H22 L26,-4 Q14,4 0,-4 Q-14,4 -26,-4Z', '#8C4A1C') + O(0, 26, 40, 6, '#D7EAF2') + C(0, -26, 7, '#E33E3E')]
+};
+const SHOPS = [
+  { who: 'risu', name: 'やおやさん', wall: '#CDEB9F', awn: '#1F7A5C', goods: ['ringo', 'banana', 'ninjin', 'ichigo'] },
+  { who: 'kuma', name: 'パンやさん', wall: '#FFE2A8', awn: '#C4532B', goods: ['shokupan', 'melon', 'sando', 'roll'] },
+  { who: 'buta', name: 'おかしやさん', wall: '#FBCAD6', awn: '#7A4FA3', goods: ['donut', 'cookie', 'ame', 'purin'] }
+];
+const good = id => GOODS[id][1];
+
+// ===== 話す・手本・まよったときの合図 =====
+function talk(t, x = 170, y = 392, voice = t) {
+  L.ui.querySelectorAll('.bubble').forEach(b => b.remove());
+  const ls = t.split('\n'), w = Math.max(...ls.map(s => s.length)) * 25 + 44, h = ls.length * 34 + 26;
+  const b = put(L.ui, P(`M8,${-h / 2 + 6} L-20,${h / 2 - 4} L30,${h / 2 - 20}Z`, '#fff') + R(0, -h / 2, w, h, '#fff', 22) + ls.map((s, i) => T(w / 2, -h / 2 + 41 + i * 34, 25, s)).join(''), Math.min(x, 940 - w), y, 1, 'bubble');
+  b.style.pointerEvents = 'none'; b.style.transition = 'opacity .4s'; speak(voice);
+  setTimeout(() => { b.style.opacity = 0; setTimeout(() => b.remove(), 400); }, 3800);
+}
+let guide = null, touched = 0, hinted = 0;
+// f() は { el, x, y, x2, y2 } を返す。demo=はじめての場面で手本の手を出す
+function setGuide(f, { demo = false, after = 5500, hand = 11000 } = {}) { guide = { f, demo, after, hand }; touched = Date.now(); hinted = 0; }
+function showHand(g) {
+  L.ui.querySelectorAll('.hand').forEach(h => h.remove());
+  const h = put(L.ui, P('M-8,-4 Q-8,-14 0,-14 Q8,-14 8,-4 V26 Q14,20 20,26 Q26,22 31,29 Q38,28 38,38 V54 Q36,78 14,78 H6 Q-8,78 -16,62 L-30,42 Q-32,32 -22,34 L-8,46Z', '#fff', `stroke="${INK}" stroke-width="4" stroke-linejoin="round"`), g.x + 30, g.y + 40, 1.1, 'hand');
+  const go = (x, y, s, ms, d) => setTimeout(() => { h.style.transition = `transform ${ms}ms ease-in-out`; pos(h, x, y, s); }, d);
+  go(g.x, g.y, 1.1, 450, 50); go(g.x, g.y, .9, 200, 600);
+  if (g.x2 !== undefined) go(g.x2, g.y2, .9, 900, 900); else go(g.x, g.y, 1.1, 200, 850);
+  setTimeout(() => h.remove(), 2300);
+}
+setInterval(() => {
+  if (!guide || document.hidden || $('adult').classList.contains('open')) return;
+  const idle = Date.now() - touched, g = guide;
+  if (g.demo && idle > 2600) { g.demo = false; const t = g.f(); if (t) showHand(t); return; }
+  if (hinted === 0 && idle > g.after) { hinted = 1; const t = g.f(); if (t) { act(t.el, 'hint'); snd.rustle(); } }
+  else if (hinted === 1 && g.hand && idle > g.hand) { hinted = 0; touched = Date.now(); const t = g.f(); if (t) showHand(t); }
+}, 400);
+stage.addEventListener('pointerdown', () => { touched = Date.now(); hinted = 0; L.ui.querySelectorAll('.hand').forEach(h => h.remove()); }, true);
+
+// ===== 場面の切りかえ =====
+function scene(bodyColor) {
+  sid++; guide = null; lamp = null; drag = null;
+  Object.values(L).forEach(g => (g.innerHTML = '')); document.body.style.background = bodyColor;
+}
+function homeBtn() {
+  onTap(put(L.ui, C(0, 0, 30, '#fff') + P('M-17,2 L0,-15 L17,2 H11 V15 H-11 V2Z', '#EF5B3C'), 44, 44), () => { snd.pop(); map(); });
+}
+function gear() {
+  const g = put(L.ui, C(0, 0, 24, '#fff') + C(0, 0, 9, '#fff') + Array.from({ length: 8 }, (_, i) => `<rect x="-3.5" y="-16" width="7" height="8" fill="#8B7F96" transform="rotate(${i * 45})"/>`).join('') + `<circle r="8" fill="none" stroke="#8B7F96" stroke-width="6"/>`, 924, 36, .8);
+  g.style.opacity = .55; let t; onTap(g, () => { t = setTimeout(openAdult, 1500); });
+  ['pointerup', 'pointerleave', 'pointercancel'].forEach(v => g.addEventListener(v, () => clearTimeout(t)));
+}
+function confetti(n = 36) {
+  const cs = ['#EF5B3C', '#FFC93C', '#37A6C9', '#F59BB0', '#7CC46B', '#7A4FA3'];
+  for (let i = 0; i < n; i++) {
+    const w = document.createElementNS('http://www.w3.org/2000/svg', 'g'); w.setAttribute('transform', `translate(${Math.random() * 960},-30)`);
+    w.innerHTML = `<g class="fall" style="--dx:${Math.random() * 160 - 80}px;animation-delay:${Math.random() * .8}s">${i % 3 ? R(-7, -7, 14, 14, cs[i % 6]) : P('M0,-9 L9,7 H-9Z', cs[i % 6])}</g>`;
+    w.style.pointerEvents = 'none'; L.ui.appendChild(w); setTimeout(() => w.remove(), 4200);
+  }
+}
+const doneCount = () => PLACES.filter(p => S[p]).length;
+const tree = (c, d) => R(-9, -34, 18, 36, '#8A5A3B') + P('M0,-150 L46,-78 H28 L58,-28 H-58 L-28,-78 H-46Z', c) + P('M0,-150 L46,-78 H28 L58,-28 H0Z', d);
+const cloud = () => P('M-60,10 Q-62,-16 -34,-16 Q-24,-42 4,-32 Q30,-44 42,-16 Q66,-14 62,10Z', '#fff', 'opacity=".85"');
+
+// ===== はじまり =====
+function title() {
+  scene('#8FD6E8');
+  L.bg.innerHTML = W(-300, 1200, '#8FD6E8') + C(858, 232, 52, '#FFC93C') + P('M-600,430 Q-100,340 300,420 T1000,390 T1560,420 V1000 H-600Z', '#7CC46B') + P('M-600,500 Q0,440 480,500 T1560,490 V1000 H-600Z', '#1F7A5C');
+  put(L.bg, cloud(), 180, 100); put(L.bg, cloud(), 610, 170, .7);
+  [[90, 470, 1.1], [860, 460, 1.2], [770, 440, .8]].forEach(p => put(L.main, tree('#2C8F68', '#23775A'), ...p));
+  L.main.insertAdjacentHTML('beforeend', T(480, 128, 74, 'ミミの パーティー', 'style="fill:#fff;stroke:#3A2440;stroke-width:16;paint-order:stroke;stroke-linejoin:round"'));
+  put(L.main, animal('kitsune'), 300, 545, .95); put(L.main, animal('kaeru'), 665, 545, .95);
+  const m = put(L.main, animal('usagi', 'happy'), 480, 560, 1.45, 'call');
+  onTap(put(L.top, `<rect x="-900" y="-600" width="2400" height="1800" fill="transparent"/>`, 0, 0), () => { snd.win(); doneCount() === 3 ? party() : map(true); });
+  setGuide(() => ({ el: m, x: 480, y: 430 }), { demo: true }); gear();
+}
+
+// ===== まちの ちず =====
+const SKY = ['#8FD6E8', '#7CCBF2', '#FFB37A', '#343A7C'];
+function map(first) {
+  const n = doneCount(), night = n === 3; scene(SKY[n]);
+  L.bg.innerHTML = W(-300, 1200, SKY[n]) + C([140, 480, 800, 800][n], [150, 80, 170, 95][n], 46, night ? '#FFF3C4' : '#FFC93C') + (night ? C(822, 82, 38, SKY[3]) + [[120, 60], [260, 120], [420, 50], [600, 100], [900, 190]].map(p => C(p[0], p[1], 4, '#fff')).join('') : '')
+    + P('M-600,300 Q0,200 480,270 T1560,250 V1000 H-600Z', night ? '#2B6B5E' : '#9AD67E') + P('M-600,430 Q100,370 480,420 T1560,400 V1000 H-600Z', night ? '#1F5348' : '#5FB862')
+    + ST('M480,560 Q400,470 210,400 M480,560 Q490,450 480,370 M480,560 Q600,470 760,400', night ? '#C9A86B' : '#F6DFA4', 34);
+  const forest = [[-62, 6, .8], [58, 4, .9], [0, 20, 1.15]].map(p => `<g transform="translate(${p[0]},${p[1]}) scale(${p[2]})">${tree('#2C8F68', '#23775A')}</g>`).join('');
+  const shop = R(-78, -110, 156, 124, '#FFE2A8', 6) + R(-20, -62, 40, 76, '#A5673F', 4) + R(-68, -60, 38, 36, '#8FD6E8', 4) + R(30, -60, 38, 36, '#8FD6E8', 4) + [0, 1, 2, 3, 4, 5].map(i => P(`M${-90 + i * 30},-128 h30 v34 a15,15 0 0 1 -30,0Z`, i % 2 ? '#fff' : '#EF5B3C')).join('');
+  const work = R(-74, -96, 148, 110, '#C98BD6', 6) + P('M-92,-92 L0,-160 L92,-92Z', '#7A4FA3') + C(0, -112, 15, '#FFC93C') + R(-24, -56, 48, 70, '#5B3A7E', 4) + P('M-60,-54 h24 v24 h-24Z', '#FFC93C') + P('M36,-30 l13,-24 l13,24Z', '#EF5B3C');
+  const at = { find: [200, 385, forest], shop: [480, 350, shop], build: [765, 385, work] }, els = {};
+  PLACES.forEach(p => {
+    const [x, y, h] = at[p], el = els[p] = put(L.main, h + (S[p] ? C(62, -130, 25, '#fff') + ST('M50,-130 l9,10 l16,-20', '#1F7A5C', 8) : ''), x, y, 1.05, S[p] || night ? '' : 'call');
+    onTap(el, () => { if (night) return act(el, 'wig'); if (S[p]) { act(el, 'wig'); talk('ここは もう できたよ！'); return; } snd.pop(); ({ find, shop: shopping, build })[p](0); });
+  });
+  // パーティーのテーブル。できたことが増えていく
+  const tb = put(L.main, R(-150, -46, 300, 14, '#fff', 7) + P('M-140,-34 H140 L128,14 H-128Z', '#EF5B3C')
+    + (S.build ? `<g transform="translate(0,-48) scale(.3)">${builtPic(0)}</g>` : `<g opacity=".25"><g transform="translate(0,-48) scale(.3)">${builtPic(0)}</g></g>`)
+    + (S.shop ? S.foods.slice(0, 6).map((f, i) => `<g transform="translate(${[-115, -80, 80, 115, -98, 98][i]},${i < 4 ? -60 : -78}) scale(.5)">${good(f)}</g>`).join('') : ''), 480, 582, 1, night ? 'call' : '');
+  if (S.find) FRIENDS.flat().forEach((k, i) => put(L.main, animal(k, 'happy'), i < 5 ? 235 + i * 26 - (i % 2) * 8 : 625 + (i - 5) * 26, 560 + (i % 2) * 24, .42));
+  put(L.main, animal('usagi', night ? 'happy' : 'smile'), 95, 578, .95); gear();
+  if (night) {
+    talk('じゅんび できたね！\nパーティーに いこう', 160, 470); onTap(tb, () => { snd.win(); party(); });
+    setGuide(() => ({ el: tb, x: 480, y: 550 }), { demo: true });
+  } else {
+    talk(first && !n ? 'きょうは パーティー！\nいっしょに じゅんび してね' : n ? 'つぎは どこに いく？' : 'どこに いく？', 160, 470);
+    const next = PLACES.find(p => !S[p]); setGuide(() => ({ el: els[next], x: at[next][0], y: at[next][1] - 50 }), { demo: !!first });
+  }
+}
+async function finish(p, words) {
+  guide = null; S[p] = true; save(); snd.win(); confetti(); talk(words); await wait(3600); map();
+}
+
+// ===== 1 どこかな？ =====
+// かくれる物：高さ h までうしろを隠せる
+const PROPS = {
+  bush: [88, '#3FA55B', c => P('M-78,4 Q-92,-36 -56,-46 Q-52,-84 -14,-80 Q14,-100 38,-76 Q70,-74 68,-42 Q92,-26 78,4Z', c) + [[-40, -34], [6, -52], [40, -26]].map(p => C(p[0], p[1], 7, '#EF5B3C')).join('')],
+  stump: [82, '#A5673F', c => P('M-58,-74 L-60,-14 L-78,6 H78 L60,-14 L58,-74Z', c) + O(0, -74, 58, 15, '#E9C08F') + ST('M-24,-74 a24,6 0 1 0 48,0 a24,6 0 1 0 -48,0', '#C08E57', 4)],
+  rock: [84, '#8D93A6', c => P('M-80,4 L-66,-48 L-28,-86 L32,-82 L70,-44 L80,4Z', c) + P('M-28,-86 L32,-82 L10,-46 L-40,-40Z', '#AEB4C4')],
+  leaves: [80, '#F08A35', c => P('M-86,4 Q-60,-70 0,-84 Q60,-70 86,4Z', c) + [[-36, -22, '#D9482B'], [0, -54, '#FFC93C'], [34, -28, '#D9482B'], [-4, -16, '#FFC93C']].map(p => P(`M${p[0]},${p[1] - 14} q18,12 0,28 q-18,-14 0,-28Z`, p[2])).join('')],
+  reed: [90, '#4E9C54', c => [-64, -46, -28, -10, 8, 26, 44, 62].map((x, i) => P(`M${x - 12},4 Q${x - 8},-60 ${x + (i % 2 ? 6 : -6)},-${96 + (i % 3) * 12} Q${x + 12},-50 ${x + 14},4Z`, i % 2 ? c : '#6CBF4B')).join('') + R(-32, -112, 11, 34, '#8A5A3B', 5) + R(34, -116, 11, 34, '#8A5A3B', 5)],
+  lotus: [78, '#F59BB0', c => [-52, 52, -28, 28, 0].map((x, i) => P(`M${x},-86 Q${x + 34},-40 ${x * .4},4 Q${x - 34},-40 ${x},-86Z`, i % 2 ? '#F9BFCC' : c)).join('') + O(0, 4, 84, 13, '#2C8F68')],
+  crystal: [92, '#58C4DD', c => P('M-70,4 L-60,-56 L-40,-72 L-20,4Z', '#8E7BE0') + P('M18,4 L30,-64 L54,-80 L74,4Z', '#8E7BE0') + P('M-46,4 L-26,-80 L4,-108 L34,-78 L46,4Z', c) + P('M4,-108 L34,-78 L46,4 H8Z', '#3BA3C2')],
+  mush: [86, '#E8493F', c => P('M-24,-40 H24 L32,4 H-32Z', '#FBE9D0') + P('M-84,-26 Q-76,-94 0,-94 Q76,-94 84,-26 Q0,-6 -84,-26Z', c) + [[-40, -50], [2, -68], [44, -44]].map(p => C(p[0], p[1], 11, '#fff')).join('')]
+};
+const SURPRISE = [
+  O(-11, -6, 12, 16, '#FFC93C') + O(11, -6, 12, 16, '#FFC93C') + O(-8, 10, 8, 10, '#EF5B3C') + O(8, 10, 8, 10, '#EF5B3C') + R(-2.5, -14, 5, 32, INK, 2),
+  C(0, 0, 17, '#E33E3E') + ST('M0,-16 V16', INK, 4) + C(-8, -4, 4, INK) + C(8, -4, 4, INK) + C(-7, 8, 3.5, INK) + C(7, 8, 3.5, INK) + C(0, -17, 9, INK),
+  O(0, 0, 22, 15, '#37A6C9') + C(17, -11, 11, '#37A6C9') + P('M26,-13 l13,4 l-13,5Z', '#F59A23') + C(20, -13, 2.5, INK) + O(-4, -2, 12, 8, '#8FD6E8')
+];
+const SPOTS = [[190, 372, .92], [400, 350, .88], [615, 350, .88], [835, 372, .92], [345, 545, 1.15], [600, 560, 1.15], [845, 545, 1.15]];
+const FINDBG = [
+  () => ['#B9E6C9', W(-300, 1200, '#B9E6C9') + [-60, 90, 230, 720, 860, 1010].map(x => R(x, -300, 46, 620, '#8FCB9F')).join('') + P('M-600,290 Q200,240 480,280 T1560,270 V1000 H-600Z', '#7CC46B') + P('M-600,430 Q200,390 560,430 T1560,410 V1000 H-600Z', '#62B35A')],
+  () => ['#8FD6E8', W(-300, 1200, '#8FD6E8') + P('M-600,240 Q0,180 480,230 T1560,210 V400 H-600Z', '#7CC46B') + W(290, 900, '#37A6C9') + [[150, 420], [520, 450], [760, 430], [300, 320], [680, 310]].map(p => ST(`M${p[0]},${p[1]} q20,-12 40,0 t40,0`, '#8FD6E8', 6)).join('')],
+  () => ['#4A3F6B', W(-300, 1200, '#6E5F99') + P('M-600,-300 H1560 V60 L1040,70 L930,190 L850,70 L640,60 L560,150 L470,50 L250,60 L160,180 L80,50 H-600Z', '#4A3F6B') + P('M-600,300 Q200,250 480,290 T1560,280 V1000 H-600Z', '#8B7BB5') + P('M-600,440 Q200,400 560,440 T1560,420 V1000 H-600Z', '#7A6AA6')]
+];
+const FINDPROPS = [['bush', 'stump', 'leaves', 'rock'], ['reed', 'lotus', 'rock', 'reed'], ['crystal', 'mush', 'rock', 'crystal']];
+let lamp = null;
+function find(r) {
+  const lv = set.lv.find, [col, html] = FINDBG[r](), who = FRIENDS[r]; scene(col); L.bg.innerHTML = html; homeBtn();
+  const kinds = SPOTS.map((_, i) => FINDPROPS[r][i % 4]), order = shuffle(SPOTS.map((_, i) => i)), hidden = {}, objs = [];
+  who.forEach((k, i) => (hidden[order[i]] = k)); let got = 0;
+  const slotX = i => 480 + (i - (who.length - 1) / 2) * 84;
+  who.forEach((k, i) => put(L.ui, `<circle r="35" fill="#fff" opacity=".75"/><circle r="35" fill="none" stroke="${INK}" stroke-opacity=".25" stroke-width="4" stroke-dasharray="9 8"/>`, slotX(i), 48));
+  SPOTS.forEach(([x, y, s], i) => {
+    const [h, c, draw] = PROPS[kinds[i]], k = hidden[i], o = { x, y, s, k }; let hold;
+    if (k) {
+      // 地面より下を切りとる枠の中に、しゃがんだ動物を入れる
+      hold = put(L.main, `<clipPath id="cl${i}"><rect x="-150" y="-400" width="300" height="400"/></clipPath><g clip-path="url(#cl${i})"><g class="body">${animal(k)}</g></g>`, x, y, s);
+      const b = hold.querySelector('.body'), top = -b.getBBox().y, peek = [58, 38, 24][lv];
+      b.style.transform = `translate(${i % 2 ? 14 : -14}px,${Math.max(0, top * .9 - h - peek)}px) scale(.9)`;
+    }
+    const pr = o.el = put(L.main, draw(c), x, y, s); objs.push(o);
+    const hit = async () => {
+      if (o.busy) return; o.busy = true; act(pr, 'wig'); snd.rustle();
+      if (!k || o.done) {
+        if (!o.sup) { o.sup = true; const su = put(L.top, SURPRISE[i % 3], x, y - h * s, 1); snd.pop(); fly(su, x + (i % 2 ? 160 : -160), y - 330, 1.2, i % 2 ? 40 : -40, 1300).then(() => su.remove()); }
+        setTimeout(() => (o.busy = false), 500); return;
+      }
+      o.done = true; hold.remove(); const n = got++; snd.found();
+      const f = put(L.top, animal(k, 'happy'), x, y - 20, s * .9);
+      await fly(f, x, y - h * s - 8, s * 1.05, 0, 260); act(f, 'hop'); talk('みつかっちゃった！\n' + SP[k].n + 'だよ'); touched = Date.now();
+      await wait(1100); f.remove();
+      const ic = put(L.top, `<g transform="scale(.52)">${head(k, 'happy')}</g>`, x, y - h * s - 90, 1.5); await fly(ic, slotX(n), 52, 1, 0, 500); L.ui.appendChild(ic);
+      o.busy = false;
+      if (n + 1 === who.length) {
+        await wait(500); if (r < 2) { snd.win(); talk(r ? 'みんな みつけた！\nつぎは くらい どうくつ' : 'みんな みつけた！\nつぎは おいけだよ'); guide = null; if (lamp) lamp.off(); await wait(2600); find(r + 1); }
+        else { if (lamp) lamp.off(); finish('find', 'ぜんいん みつけたね！\nパーティーに きてくれるよ'); }
+      }
+    };
+    onTap(pr, hit); if (hold) onTap(hold, hit);
+  });
+  if (r === 2) {
+    // くらい洞窟。指のところだけ明るい
+    const hole = q => `M-1400,-1100 H1400 V1100 H-1400Z M0,${-q} A${q},${q} 0 1 0 .1,${-q}Z`;
+    const d = put(L.top, P(hole(185), '#17122E', 'fill-rule="evenodd" opacity=".55"') + P(hole(150), '#17122E', 'fill-rule="evenodd" opacity=".8"'), 480, 330);
+    d.style.pointerEvents = 'none'; L.main.appendChild(d); // 見つかった動物は暗さの上に出す
+    lamp = { move: p => pos(d, p.x, p.y), off: () => { d.style.transition = 'opacity .6s'; d.style.opacity = 0; } };
+  }
+  onTap(put(L.ui, animal('usagi'), 88, 588, .85), e => { snd.pop(); ask(); });
+  const ask = () => talk(['どこかな？\nかくれんぼ しているよ', 'おいけにも\nかくれているよ', 'まっくら！\nゆびで てらしてね'][r], 150, 440); ask();
+  setGuide(() => { const o = objs.find(o => o.k && !o.done); return o && { el: o.el, x: r === 2 ? 480 : o.x, y: r === 2 ? 330 : o.y - 60, ...(r === 2 && { x2: o.x, y2: o.y - 70 }) }; }, { demo: r !== 1, after: [9000, 14000, 20000][lv], hand: 0 });
+}
+stage.addEventListener('pointerdown', e => { if (lamp) lamp.move(point(e)); });
+stage.addEventListener('pointermove', e => { if (lamp) { lamp.move(point(e)); touched = Date.now(); } if (drag) drag.move(point(e)); });
+
+// ===== 2 おつかい =====
+const memoText = (o, end) => o.map(x => `${GOODS[x.id][0]}を ${KAZU[x.n]}`).join('\n') + end;
+const flat = o => o.flatMap(x => Array(x.n).fill(x.id));
+const basket = w => P(`M${-w / 2},-10 Q${-w / 2 + 10},-150 0,-150 Q${w / 2 - 10},-150 ${w / 2},-10`, 'none', 'stroke="#A5673F" stroke-width="14"') + P(`M${-w / 2 - 16},-22 H${w / 2 + 16} L${w / 2 - 14},74 H${-w / 2 + 14}Z`, '#D9A05B') + R(-w / 2 - 22, -30, w + 44, 20, '#A5673F', 10) + [18, 44].map(y => ST(`M${-w / 2 + 2},${y} H${w / 2 - 2}`, '#B57A3C', 5)).join('');
+function shopping(r) {
+  const sh = SHOPS[r], order = makeOrder(set.lv.shop, r, sh.goods), need = flat(order); scene(sh.wall); homeBtn();
+  L.bg.innerHTML = W(-300, 1200, sh.wall) + W(395, 700, '#B9794A') + W(395, 14, '#8A5A3B') + Array.from({ length: 28 }, (_, i) => P(`M${-600 + i * 80},-300 h80 v385 a40,34 0 0 1 -80,0Z`, i % 2 ? '#fff' : sh.awn)).join('');
+  L.bg.insertAdjacentHTML('beforeend', R(330, 14, 300, 64, '#fff', 14) + T(480, 58, 36, sh.name));
+  const keeper = put(L.main, animal(sh.who), 860, 420, 1.2); onTap(keeper, () => { act(keeper, 'hop'); snd.pop(); talk('いらっしゃいませ！', 560, 170); });
+  const shelf = put(L.main, R(-270, 0, 540, 16, '#8A5A3B', 6) + R(-250, 16, 16, 54, '#8A5A3B') + R(234, 16, 16, 54, '#8A5A3B'), 480, 292);
+  const bw = Math.max(260, need.length * 82 + 20), bx = 625; if (!r) S.foods = []; put(L.main, basket(bw), bx, 500);
+  const slots = need.map((id, i) => { const x = bx + (i - (need.length - 1) / 2) * 82, el = put(L.main, good(id), x, 452, 1.05); el.style.opacity = .3; return { id, x, el }; });
+  const items = sh.goods.map((id, i) => {
+    const x = 285 + i * 130, el = put(L.main, `<circle r="52" fill="#fff" opacity=".7"/>` + good(id), x, 236, 1.15);
+    onTap(el, async () => {
+      const s = slots.find(s => s.id === id && !s.on);
+      if (all) return;
+      if (!s) { act(el, 'no'); snd.soft(); slots.filter(s => !s.on).forEach(s => act(s.el, 'hint')); talk(need.includes(id) ? GOODS[id][0] + 'は もう いいよ' : 'あれ？\nかごを みてみよう'); return; }
+      s.on = true; const n = slots.filter(t => t.on && t.id === id).length, last = slots.every(t => t.on); if (last) all = true;
+      snd.pop(); speak(COUNT[n]); const c = put(L.top, good(id), x, 236, 1.15); c.style.pointerEvents = 'none';
+      await fly(c, s.x, 452, 1.05); c.remove(); s.el.style.opacity = 1; act(s.el, 'hop');
+      if (last) { await wait(700); register(); }
+    });
+    return { id, x, el };
+  });
+  let all = false;
+  const ask = () => talk(memoText(order, '\nおねがい'), 150, 430); onTap(put(L.ui, animal('usagi'), 88, 588, .85), () => { snd.pop(); ask(); }); ask();
+  setGuide(() => { const s = slots.find(s => !s.on), i = s && items.find(i => i.id === s.id); return i && { el: i.el, x: i.x, y: 236 }; }, { demo: r === 0 });
+
+  async function register() {
+    [shelf, ...items.map(i => i.el), ...slots.map(s => s.el)].forEach(e => e.remove()); L.main.querySelectorAll('g').forEach(g => { if (g !== keeper && !keeper.contains(g)) g.remove(); });
+    L.main.insertAdjacentHTML('beforeend', R(170, 330, 760, 300, '#E9C08F', 14) + R(170, 330, 760, 18, '#C98F55', 9));
+    put(L.main, R(-105, -150, 210, 170, '#EF5B3C', 18) + R(-88, -134, 176, 58, '#24324A', 10) + R(-120, 10, 240, 40, '#B93E26', 10) + R(-26, 24, 52, 10, '#7D2413', 5), 730, 440, 1.05);
+    L.main.insertAdjacentHTML('beforeend', '<text id="yen" x="730" y="350" font-size="38" text-anchor="middle" style="fill:#8CF28C">0えん</text>');
+    const btn = put(L.main, R(-88, -26, 176, 54, '#fff', 14) + T(0, 11, 27, 'おかいけい'), 730, 400, 1); btn.style.opacity = .35;
+    let n = 0, phase = 0; const coins = [], total = need.length;
+    const goods = need.map((id, i) => {
+      const x = 240 + (i % 3) * 112, y = need.length > 3 ? (i < 3 ? 390 : 490) : 440, el = put(L.main, '<circle r="46" fill="#fff" opacity=".6"/>' + good(id), x, y, 1.05), o = { el, x, y };
+      onTap(el, async () => {
+        if (o.on) return; o.on = true; snd.pi(); n++; $('yen').textContent = n * 100 + 'えん'; speak('ピッ');
+        await fly(el, 620, 420, .3, 0, 350); el.remove();
+        if (n === total) { phase = 1; btn.style.opacity = 1; btn.classList.add('call'); talk('おかいけいを\nおしてね', 150, 278); }
+      }); return o;
+    });
+    onTap(btn, async () => {
+      if (phase !== 1) { act(btn, 'no'); return; } phase = 2; btn.classList.remove('call'); snd.chin();
+      if (set.lv.shop < 2) return paid();
+      talk(`${total}00えん です\n100えんを ${total}まい`, 150, 278); let c = 0;
+      for (let i = 0; i < total; i++) {
+        const x = 240 + (i % 3) * 112, y = total > 3 ? (i < 3 ? 390 : 490) : 440, el = put(L.main, C(0, 0, 40, '#A9B2BF') + C(0, 0, 33, '#D5DBE3') + T(0, 11, 30, '100'), x, y), o = { el, x, y }; coins.push(o);
+        onTap(el, async () => { if (o.on) return; o.on = true; c++; tone([1200, 1600], .05); speak(COUNT[c]); await fly(el, 730, 470, .3, 0, 350); el.remove(); if (c === total) { snd.chin(); paid(); } });
+      }
+    });
+    async function paid() {
+      guide = null; const rc = put(L.main, P('M-40,0 H40 V96 l-10,-9 l-10,9 l-10,-9 l-10,9 l-10,-9 l-10,9 l-10,-9 l-10,9Z', '#fff') + ST('M-26,18 H26 M-26,36 H12 M-26,54 H20', '#9A90A4', 5), 735, 285, .1); fly(rc, 735, 182, 1.1, 6, 500);
+      act(keeper, 'hop'); talk('ありがとう\nございました！', 470, 170); S.foods.push(...need); await wait(2500);
+      r < 2 ? shopping(r + 1) : finish('shop', 'たくさん かえたね！\nおいしそう');
+    }
+    talk('レジだよ\nひとつずつ ピッ！', 150, 278); onTap(put(L.ui, animal('usagi'), 88, 588, .85), () => { act(btn, 'wig'); });
+    setGuide(() => { const g = phase === 0 ? goods.find(g => !g.on) : phase === 1 ? { el: btn, x: 730, y: 400 } : coins.find(c => !c.on); return g && { el: g.el, x: g.x, y: g.y }; }, { demo: r === 0 });
+  }
+}
+
+// ===== 3 かたちパズル =====
+// [かたち, x, y, 幅, 高さ, 色, 向き, むずかしさいくつから自分で置くか]　原点＝できあがりの足もと中央
+const BUILDS = [
+  { name: 'ケーキ', pcs: [['rect', 0, -50, 280, 90, '#F59BB0', 0, 0], ['rect', 0, -130, 200, 70, '#FFF3DF', 0, 0], ['semi', 0, -190, 130, 50, '#EF5B3C', 0, 0], ['circle', -70, -50, 44, 44, '#FFC93C', 0, 1], ['circle', 70, -50, 44, 44, '#FFC93C', 0, 1], ['tri', 0, -242, 56, 54, '#7CC46B', 0, 0]],
+    extra: ST('M-140,-88 q20,26 40,0 t40,0 t40,0 t40,0 t40,0 t40,0 t40,0', '#fff', 10) + O(0, 0, 175, 13, '#D7EAF2') },
+  { name: 'きしゃ', pcs: [['rect', -95, -110, 100, 150, '#2B6CB8', 0, 0], ['rect', 45, -85, 180, 100, '#EF5B3C', 0, 0], ['rect', 95, -165, 40, 60, '#3A2440', 0, 1], ['circle', -95, -32, 64, 64, '#FFC93C', 0, 0], ['circle', 5, -32, 64, 64, '#FFC93C', 0, 0], ['circle', 100, -32, 64, 64, '#FFC93C', 0, 1], ['tri', 165, -52, 60, 60, '#7CC46B', 0, 2]],
+    extra: R(-120, -165, 50, 44, '#D7EAF2', 6) + two(m => C(60 + m * 18, -92, 6, INK)) + ST('M48,-74 q12,12 24,0', INK, 5) + C(120, -225, 16, '#fff') + C(150, -250, 22, '#fff') },
+  { name: 'おしろ', pcs: [['rect', 0, -70, 170, 140, '#FFE2A8', 0, 0], ['rect', -125, -95, 80, 190, '#F59BB0', 0, 0], ['rect', 125, -95, 80, 190, '#F59BB0', 0, 0], ['tri', -125, -225, 104, 70, '#7A4FA3', 0, 0], ['tri', 125, -225, 104, 70, '#7A4FA3', 0, 1], ['tri', 0, -185, 150, 90, '#37A6C9', 0, 1], ['semi', 0, -28, 64, 56, '#A5673F', 0, 2]],
+    extra: two(m => R(m * 125 - 13, -145, 26, 36, '#FFC93C', 13)) + C(0, -100, 14, '#EF5B3C') + ST('M0,-230 V-268', INK, 5) + P('M0,-268 L34,-256 L0,-244Z', '#EF5B3C') }
+];
+const NAMES = { rect: 'しかく', circle: 'まる', tri: 'さんかく', semi: 'はんぶんの まる' };
+function shape([t, , , w, h, c], ex = '') {
+  if (t === 'circle') return `<circle r="${w / 2}" fill="${c}" ${ex}/>`;
+  if (t === 'rect') return `<rect x="${-w / 2}" y="${-h / 2}" width="${w}" height="${h}" rx="6" fill="${c}" ${ex}/>`;
+  if (t === 'tri') return P(`M0,${-h / 2} L${w / 2},${h / 2} H${-w / 2}Z`, c, ex + ' stroke-linejoin="round"');
+  return P(`M${-w / 2},${h / 2} A${w / 2},${h} 0 0 1 ${w / 2},${h / 2}Z`, c, ex);
+}
+const builtPic = i => BUILDS[i].pcs.map(p => `<g transform="translate(${p[1]},${p[2]})">${shape(p)}</g>`).join('') + BUILDS[i].extra;
+const keyOf = p => [p[0], p[3], p[4]].join();
+let drag = null;
+function build(r) {
+  const lv = set.lv.build, B = BUILDS[r], ox = 500, oy = 372; scene('#FFB37A'); homeBtn();
+  L.bg.innerHTML = W(-300, 1200, '#FFCB94') + W(396, 900, '#A65E3A') + W(396, 14, '#7E4327') + Array.from({ length: 6 }, (_, i) => ST(`M${-90 + i * 230},-300 V396`, '#FFBE7D', 18)).join('');
+  put(L.main, R(-215, -292, 430, 304, '#FFF3DF', 26), ox, oy);
+  const slots = B.pcs.map(p => {
+    const own = p[7] <= lv, el = put(L.main, own ? shape([...p.slice(0, 5), '#E7D3BC'], `stroke="#A98C73" stroke-width="5" stroke-dasharray="${lv === 0 ? '12 9' : 'none'}"`) : shape(p), ox + p[1], oy + p[2]);
+    return { p, el, on: !own, x: ox + p[1], y: oy + p[2] };
+  });
+  const mine = shuffle(slots.filter(s => !s.on)), gap = Math.min(185, 760 / mine.length), pcs = [];
+  mine.forEach((sl, i) => {
+    const p = sl.p, hx = 545 + (i - (mine.length - 1) / 2) * gap, hy = 498, hs = Math.min(.72, (gap - 16) / Math.max(p[3], p[4]), 130 / Math.max(p[3], p[4]));
+    const o = { p, x: hx, y: hy, rot: lv === 2 && p[0] !== 'circle' ? [90, 270][i % 2] : 0 };
+    o.el = put(L.top, `<circle r="${44 / hs}" fill="transparent"/>` + shape(p, 'stroke="#fff" stroke-width="5"'), hx, hy, hs); pos(o.el, hx, hy, hs, o.rot); pcs.push(o);
+    const place = async s => {
+      o.done = true; s.on = true; if (o.btn) o.btn.remove(); await fly(o.el, s.x, s.y, 1, o.rot, 260); o.el.remove(); s.el.querySelector('.in').innerHTML = shape(s.p); act(s.el, 'hop'); snd.snap(); speak(NAMES[p[0]]);
+      if (slots.every(s => s.on)) complete();
+    };
+    const target = near => slots.filter(s => !s.on && keyOf(s.p) === keyOf(p)).map(s => ({ s, d: Math.hypot(s.x - o.el.p.x, s.y - o.el.p.y) })).sort((a, b) => a.d - b.d).find(t => t.d < near);
+    onTap(o.el, e => {
+      if (o.done || drag) return; const a = point(e); let moved = false; const off = { x: hx - a.x, y: hy - a.y }; L.top.appendChild(o.el); o.el.style.transition = ''; o.el.classList.remove('hint', 'wig');
+      drag = { id: e.pointerId, move: b => { if (Math.hypot(b.x - a.x, b.y - a.y) > 14) moved = true; if (moved) { touched = Date.now(); pos(o.el, b.x + off.x, b.y + off.y, 1, o.rot); } },
+        up: () => {
+          drag = null; const t = target(moved ? [115, 85, 65][lv] : lv === 0 ? 9999 : 0);
+          if (t && rotOk(p[0], o.rot)) return place(t.s);
+          if (t) { talk('くるっと\nまわしてみよう'); act(o.btn, 'hint'); }
+          snd.soft(); if (!moved) { act(o.el, 'wig'); speak(NAMES[p[0]]); } fly(o.el, hx, hy, hs, o.rot, 300);
+        } };
+    });
+    if (lv === 2 && p[0] !== 'circle') {
+      o.btn = put(L.top, C(0, 0, 25, '#fff') + ST('M10,-9 A13,13 0 1 0 13,4', '#7A4FA3', 6) + P('M2,-12 L18,-16 L15,1Z', '#7A4FA3'), hx, 574, .9);
+      onTap(o.btn, () => { if (o.done) return; snd.pop(); o.rot += 90; o.el.style.transition = 'transform .2s'; pos(o.el, hx, hy, hs, o.rot); });
+    }
+  });
+  const ask = () => talk(`${B.name}を\nつくろう！`, 150, 440); onTap(put(L.ui, animal('usagi'), 88, 588, .85), () => { snd.pop(); ask(); }); ask();
+  setGuide(() => {
+    const o = pcs.find(o => !o.done); if (!o) return; if (!rotOk(o.p[0], o.rot)) return { el: o.btn, x: o.x, y: 574 };
+    const s = slots.find(s => !s.on && keyOf(s.p) === keyOf(o.p)); return { el: o.el, x: o.x, y: o.y, ...(lv && { x2: s.x, y2: s.y }) };
+  }, { demo: r === 0 || lv === 2 });
+  async function complete() {
+    guide = null; await wait(350); slots.forEach(s => s.el.remove()); const b = put(L.main, builtPic(r), ox, oy); act(b, 'hop'); snd.win(); talk(`${B.name}が\nできた！`); await wait(1700);
+    if (r === 1) { tone([660, 550, 660, 550], .2); fly(b, 1300, oy, 1, 0, 1500); await wait(1500); } else await wait(900);
+    r < 2 ? build(r + 1) : finish('build', 'ぜんぶ つくれたね！\nパーティーに かざろう');
+  }
+}
+['pointerup', 'pointercancel'].forEach(v => window.addEventListener(v, e => { if (drag && drag.id === e.pointerId) drag.up(); }));
+
+// ===== パーティー =====
+async function party() {
+  const lineY = x => { const l = x < 480, t = l ? (x + 40) / 520 : (x - 480) / 520, u = 1 - t; return l ? 40 * u * u + 260 * u * t + 60 * t * t : 60 * u * u - 20 * u * t + 40 * t * t; }; // 提灯をひもの上にのせる
+  scene('#343A7C'); const cols = ['#EF5B3C', '#FFC93C', '#7CC46B', '#F59BB0', '#37A6C9'];
+  L.bg.innerHTML = W(-300, 1200, '#343A7C') + [[60, 150], [210, 40], [400, 130], [560, 40], [690, 140], [930, 160]].map(p => C(p[0], p[1], 4, '#fff')).join('') + P('M-600,330 Q0,270 480,310 T1560,300 V1000 H-600Z', '#2B6B5E') + `<g transform="translate(180,318) scale(.75)">${builtPic(2)}</g><g transform="translate(770,322) scale(.6)">${builtPic(1)}</g>`
+    + ST('M-40,40 Q240,130 480,60 T1000,40', '#fff', 4) + Array.from({ length: 9 }, (_, i) => `<g transform="translate(${50 + i * 108},${lineY(50 + i * 108)})">${O(0, 26, 22, 26, cols[i % 5])}${R(-10, -2, 20, 6, INK, 2)}${R(-10, 49, 20, 6, INK, 2)}</g>`).join('');
+  const all = []; const guest = (k, x, y, s) => { const el = put(L.main, animal(k, 'happy'), x, y, s); all.push(el); onTap(el, () => { act(el, 'hop'); snd.pop(); speak(SP[k].n); }); return el; };
+  ['kuma', 'risu', 'buta', 'neko'].forEach((k, i) => guest(k, [300, 390, 575, 665][i], 412, .82));
+  const F = FRIENDS.flat(); F.slice(0, 5).forEach((k, i) => guest(k, [60, 145, 230, 110, 200][i], i < 3 ? 440 : 520, .82)); F.slice(5).forEach((k, i) => guest(k, [900, 815, 730, 850, 765][i], i < 3 ? 440 : 520, .82));
+  guest('usagi', 480, 384, 1.1);
+  L.main.insertAdjacentHTML('beforeend', R(215, 452, 530, 22, '#fff', 11) + P('M230,470 H730 L712,640 H248Z', '#EF5B3C') + Array.from({ length: 5 }, (_, i) => C(280 + i * 100, 540, 13, '#FFC93C')).join(''));
+  const foods = S.foods.length ? S.foods.slice(0, 8) : ['ringo', 'melon', 'donut', 'purin'];
+  foods.forEach((f, i) => { const side = i % 2 ? 1 : -1, n = i >> 1, el = put(L.main, good(f), 480 + side * (115 + (n % 4) * 42), 432 + (n % 2) * 14, .72); onTap(el, () => { act(el, 'hop'); snd.pop(); speak(GOODS[f][0]); }); });
+  put(L.main, builtPic(0), 480, 455, .43);
+  let lit = 3; const candles = [-34, 0, 34].map((d, i) => {
+    const x = 480 + d * 1.3, y = i === 1 ? 341 : 392, el = put(L.top, '<circle cy="-24" r="32" fill="transparent"/>' + R(-5, -26, 10, 28, '#8FD6E8', 3) + '<g class="fire">' + P('M0,-54 Q15,-36 0,-27 Q-15,-36 0,-54Z', '#FFC93C') + '</g>', x, y, 1.1), o = { el, x, y: y - 25 };
+    onTap(el, () => {
+      if (o.on) return; o.on = true; el.querySelector('.fire').remove(); tone([700, 400], .08, 'sine', .1); speak('ふーっ');
+      if (--lit === 0) celebrate();
+    }); return o;
+  });
+  talk('きてくれて ありがとう！\nろうそくを けしてね', 540, 176);
+  setGuide(() => { const c = candles.find(c => !c.on); return c && { el: c.el, x: c.x, y: c.y }; }, { demo: true });
+  async function celebrate() {
+    guide = null; await wait(500); snd.win(); confetti(60); talk('わーい！ おめでとう！', 540, 176); all.forEach((e, i) => setTimeout(() => e.classList.add('dance'), i * 60));
+    await wait(5000); confetti(40); all.forEach(e => e.classList.remove('dance')); await wait(5000);
+    const moon = put(L.top, C(0, 0, 48, '#FFF3C4') + two(m => ST(`M${m * 15 - 6},-4 q6,6 12,0`, INK, 4)) + ST('M-7,14 q7,7 14,0', INK, 4), 860, 200, 1, 'call');
+    talk('たのしかったね\nおつきさまを おしてね', 540, 176); onTap(moon, () => { snd.pop(); oyasumi(); }); setGuide(() => ({ el: moon, x: 860, y: 200 }), { demo: true });
+  }
+}
+function oyasumi() {
+  scene('#232757');
+  L.bg.innerHTML = W(-300, 1200, '#232757') + C(760, 130, 62, '#FFF3C4') + C(790, 112, 52, '#232757') + [[100, 90], [240, 180], [380, 70], [560, 140], [900, 260], [620, 50]].map(p => C(p[0], p[1], 4, '#fff')).join('') + P('M-600,440 Q0,380 480,420 T1560,410 V1000 H-600Z', '#1B4640');
+  ['kitsune', 'panda', 'usagi', 'hiyoko', 'tanuki'].forEach((k, i) => { const el = put(L.main, animal(k, 'sleep'), 200 + i * 140, 520, i === 2 ? 1.15 : .95); onTap(el, () => { tone([300, 260], .25, 'sine', .07); act(el, 'wig'); }); });
+  L.main.insertAdjacentHTML('beforeend', P('M110,470 Q480,430 850,470 L870,640 H90Z', '#7A4FA3') + Array.from({ length: 14 }, (_, i) => C(150 + (i % 7) * 110, 510 + (i > 6) * 55, 9, '#F59BB0')).join(''));
+  talk('きょうは おしまい\nまた あそぼうね', 300, 240); S = fresh(); save(); gear();
+}
+
+// ===== おもちゃのレジで遊ぶ：メモだけ =====
+function memoOnly() {
+  scene('#FFC93C'); L.bg.innerHTML = W(-300, 1200, '#FFC93C'); homeBtn();
+  const order = makeOrder(set.lv.shop, 2, SHOPS.flatMap(s => s.goods)); put(L.main, R(-330, -230, 660, 460, '#fff', 20), 520, 300);
+  order.forEach((o, i) => { const y = 300 + (i - (order.length - 1) / 2) * 140; for (let j = 0; j < o.n; j++) put(L.main, good(o.id), 270 + j * 118, y, 1.6); L.main.insertAdjacentHTML('beforeend', T(720, y + 12, 34, GOODS[o.id][0])); });
+  onTap(put(L.ui, animal('usagi'), 95, 588, 1), () => { snd.pop(); speak(memoText(order, ' おねがい')); });
+  onTap(put(L.ui, C(0, 0, 44, '#1F7A5C') + ST('M-18,0 L-5,14 L19,-13', '#fff', 11), 890, 530), () => { snd.win(); memoOnly(); }); speak(memoText(order, ' おねがい'));
+}
+
+// ===== おとなモード =====
+function openAdult() { guide = null; drawAdult(); $('adult').classList.add('open'); }
+function drawAdult() {
+  $('levels').innerHTML = PLACES.map(p => `<div class="row"><b>${PLACE_NAMES[p]}</b>${LV_NAMES.map((n, i) => `<button data-p="${p}" data-i="${i}" class="${set.lv[p] === i ? 'on' : ''}">${n}</button>`).join('')}</div>`).join('');
+  document.querySelector('[data-a=voice]').textContent = set.voice ? 'だす（いま）' : 'ださない（いま）';
+  $('url').value = `${location.origin}${location.pathname}?lv=${lvStr(set.lv)}${set.voice ? '' : '&voice=0'}`;
+}
+$('adult').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return; const a = b.dataset.a, shut = () => $('adult').classList.remove('open');
+  if (b.dataset.p) set.lv[b.dataset.p] = +b.dataset.i;
+  else if (a === 'voice') set.voice = !set.voice;
+  else if (a === 'reset') { S = fresh(); save(); shut(); title(); return; }
+  else if (a === 'memo') { shut(); memoOnly(); return; }
+  else if (a === 'copy') { $('url').select(); try { document.execCommand('copy'); b.textContent = 'コピーした'; } catch (x) {} return; }
+  else if (a === 'close') { shut(); title(); return; }
+  save(); drawAdult();
+});
+
+// ===== ?test で中身の確認 =====
+if (q.has('test')) {
+  console.assert(rotOk('rect', 180) && !rotOk('rect', 90) && !rotOk('tri', 180) && rotOk('tri', 360) && rotOk('circle', 90), '向き');
+  console.assert(parseLv('123').build === 2 && parseLv('124') === null && lvStr(parseLv('312')) === '312', 'むずかしさ');
+  for (let l = 0; l < 3; l++) for (let r = 0; r < 3; r++) { const o = makeOrder(l, r, SHOPS[r].goods); console.assert(new Set(o.map(x => x.id)).size === o.length && flat(o).length <= 6, 'おつかい'); }
+  window.__guide = () => guide && guide.f(); console.log('self-check done');
+}
+title();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+</script>
+</body>
+</html>
